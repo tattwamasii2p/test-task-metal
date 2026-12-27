@@ -1,0 +1,17 @@
+// Quasar Sass (& SCSS) Variables
+// --------------------------------------------------
+// Значения синхронизированы с дизайн-токенами из src/css/app.scss.
+// Сам интерфейс использует CSS custom properties, а эти переменные
+// переопределяют базовую палитру Quasar, чтобы не было стандартного Material-вида.
+
+$primary: #0b5d4b;
+$secondary: #1d4e89;
+$accent: #9a5b00;
+
+$dark: #14201c;
+$dark-page: #f4f3ee;
+
+$positive: #17603e;
+$negative: #a12a1f;
+$info: #1d4e89;
+$warning: #9a5b00;
