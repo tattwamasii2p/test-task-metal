@@ -140,6 +140,12 @@ dist
 !.yarn/sdks
 !.yarn/versions
 
+# Quasar build cache and test artifacts
+.quasar/
+playwright-report/
+test-results/
+tests/e2e/.artifacts/
+
 # Vite files
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
