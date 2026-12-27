@@ -9,7 +9,7 @@
 - Стек зафиксирован: **Quasar v2 + Vue 3 + TypeScript + Vite (SPA), Pinia, Vue Router, Vitest, Playwright**.
 - Бэкенд не реализуется. Вместо него — типизированный mock-адаптер внутри приложения (`BuyerApi` → `MockBuyerApi`) с `localStorage`.
 - Демо хостится на Ubuntu 22.04.x VPS за nginx с HTTPS; деплой-скрипты лежат в `tools/`.
-- Текущее состояние: подготовлены документация и план. Код приложения, тесты и скрипты деплоя ещё не добавлены — см. `TODO.md`.
+- Текущее состояние: реализованы Quasar SPA, mock backend, интерфейс, unit/component/E2E-тесты и скрипты деплоя в `tools/`; локальные проверки проходят. Публикация на VPS и push в GitHub ожидают подтверждения владельца — см. `TODO.md`.
 
 ## 2. Источники истины и ограничения
 
@@ -21,19 +21,21 @@
 
 ## 3. Команды
 
-После появления каркаса Quasar в `package.json` должны быть скрипты:
+В `package.json` настроены скрипты:
 
 ```bash
 npm ci                 # установка зависимостей
-npm run dev            # локальная разработка
-npm run lint           # ESLint
-npm run typecheck      # проверка типов (vue-tsc)
-npm run test:unit      # Vitest
-npm run test:e2e       # Playwright
+npm run dev            # локальная разработка (http://localhost:9000)
 npm run build          # production-сборка в dist/spa
+npm run preview        # просмотр dist/spa на http://127.0.0.1:4173
+npm run lint           # Prettier + ESLint с автоисправлением
+npm run lint:check     # проверка форматирования и ESLint без изменений
+npm run typecheck      # проверка типов (vue-tsc)
+npm run test:unit      # Vitest (unit + component)
+npm run test:e2e       # Playwright (сам собирает проект и поднимает preview)
 ```
 
-Пока этих команд нет; при добавлении/переименовании скриптов обновляйте этот раздел и `README.md`. Для проверки изменений перед завершением задачи запускайте как минимум: `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run build`; E2E — после появления UI и перед публикацией.
+При добавлении/переименовании скриптов обновляйте этот раздел и `README.md`. Для проверки изменений перед завершением задачи запускайте как минимум: `npm run typecheck`, `npm run lint:check`, `npm run test:unit`, `npm run build`; E2E — при изменении UI или перед публикацией. Для первого запуска E2E нужен браузер: `npx playwright install chromium`.
 
 ## 4. Структура и границы модулей
 
@@ -72,9 +74,9 @@ npm run build          # production-сборка в dist/spa
 
 ### Quasar и стили
 
-- Использовать Quasar для поведения и доступных контролов (`QBtn`, `QDrawer`, `QDialog`, `QTooltip`, `QChip`, `QBadge`, `QSkeleton` и т.п.), но не оставлять стандартный вид Material по умолчанию.
+- Использовать Quasar для поведения и доступных контролов (`QBtn`, `QDialog`, `QTooltip`, `QChip`, `QBadge`, `QSkeleton` и т.п.), но не оставлять стандартный вид Material по умолчанию.
 - Цвета, радиусы, тени, шрифты и отступы — только через токены в `src/css/` (SCSS/CSS variables). Не хардкодить случайные hex-цвета в компонентах.
-- Шрифты и иконки подключать локально через npm (`@fontsource*`, `@quasar/extras`); внешние CDN запрещены.
+- Шрифты и иконки подключать локально через npm (`@fontsource*`, `@quasar/extras`); внешние CDN запрещены. Иконки — Material Symbols Rounded: в `quasar.config.ts` задан `framework.iconSet: 'material-symbols-rounded'`, имена иконок — с префиксом `sym_r_*` (QIcon не добавляет префикс сам).
 - Вёрстка mobile-first; проверять 360, 390, 768, 1280, 1440 px. Никакого горизонтального скролла страницы; длинные названия переносятся (`overflow-wrap: anywhere`), не обрезаются многоточием.
 - Список позиций — семантический `<ol>`/`<li>` на CSS Grid, а не широкая таблица; на мобильном строки превращаются в карточки.
 - Не добавлять тяжёлые UI/анимационные библиотеки и стоковые изображения без необходимости.
