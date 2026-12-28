@@ -464,7 +464,8 @@ VPS_BOOTSTRAP_USER_PASSWORD=
 
 # Параметры деплоя
 VPS_USER=deploy
-VPS_SSH_KEY=~/.ssh/id_ed25519
+VPS_SSH_KEY=
+VPS_USER_PASSWORD=
 VPS_DOMAIN=
 VPS_APP_DIR=/var/www/buyer-cabinet
 LETSENCRYPT_EMAIL=
@@ -473,16 +474,18 @@ KEEP_RELEASES=5
 
 - В клиентский бандл попадают только переменные с префиксом `VITE_`; `VPS_*` и `LETSENCRYPT_*` в бандл не попадают.
 - Скрипты загружают `.env` из корня репозитория, проверяют обязательные значения и не печатают секреты в лог.
-- `VPS_SSH_KEY` и `VPS_BOOTSTRAP_SSH_KEY` — пути к приватным ключам; публичный ключ `${VPS_SSH_KEY}.pub` добавляется пользователю `deploy` при bootstrap. Если root и deploy используют разные ключи, это задаётся разными переменными; при пустом `VPS_BOOTSTRAP_SSH_KEY` для root берётся `VPS_SSH_KEY`.
-- `VPS_BOOTSTRAP_USER_PASSWORD` — необязательный пароль root для первого входа (требует локального `sshpass`); не рекомендуется, если доступен вход по ключу.
+- `VPS_SSH_KEY` и `VPS_BOOTSTRAP_SSH_KEY` — **необязательные** пути к приватным ключам. Если `VPS_SSH_KEY` задан, публичный ключ `${VPS_SSH_KEY}.pub` добавляется пользователю `deploy` при bootstrap, а `deploy.sh`/`rollback.sh` входят по ключу. Если `VPS_SSH_KEY` пуст, вход `deploy` идёт по паролю `VPS_USER_PASSWORD` (bootstrap задаёт его через `chpasswd`).
+- Для root в `bootstrap-vps.sh` приоритет: `VPS_BOOTSTRAP_SSH_KEY` → `VPS_BOOTSTRAP_USER_PASSWORD` → `VPS_SSH_KEY`. Если ключи пусты, используется пароль `VPS_BOOTSTRAP_USER_PASSWORD`.
+- Парольный вход требует локального `sshpass`; пароли передаются через переменную `SSHPASS` (`sshpass -e`) и stdin `chpasswd`, не попадают в аргументы процессов, логи и на сервер в составе файлов. Значения с пробелами или `#` в `.env` заключаются в кавычки.
+- Если в sshd на сервере выключен `PasswordAuthentication`, bootstrap выводит предупреждение и не меняет SSH-конфиг; включение остаётся отдельным решением владельца.
 - `VITE_MOCK_LATENCY_MS` управляет искусственной задержкой mock-API (в коде по умолчанию 250 мс; в `.env.template` — 0); `VITE_APP_NAME` и `VITE_ENABLE_MOCKS=true` зарезервированы как публичные параметры сборки (реальный бэкенд не используется).
 
 ### `tools/bootstrap-vps.sh` (запускается один раз)
 
 1. Проверяет значения `.env`, доступность `VPS_DOMAIN` и совпадение A-записи с `VPS_HOST` (если DNS ещё не обновился — останавливается с понятной ошибкой; предусмотрен флаг `--skip-dns-check`).
-2. Подключается как `VPS_BOOTSTRAP_USER` (root) по ключу или паролю из `.env`; поддерживает `--dry-run`.
+2. Подключается как `VPS_BOOTSTRAP_USER` (root): по ключу `VPS_BOOTSTRAP_SSH_KEY`, иначе по паролю `VPS_BOOTSTRAP_USER_PASSWORD`, иначе по ключу `VPS_SSH_KEY`; поддерживает `--dry-run`.
 3. Идемпотентно устанавливает пакеты: `nginx`, `rsync`, `certbot`, `python3-certbot-nginx`, `ufw`, `curl`.
-4. Создаёт пользователя `deploy` (если нет), каталоги `/var/www/buyer-cabinet/releases`, добавляет публичный ключ в `authorized_keys`, выставляет владельца и права.
+4. Создаёт пользователя `deploy` (если нет), каталоги `/var/www/buyer-cabinet/releases`. Если задан `VPS_SSH_KEY`, добавляет `${VPS_SSH_KEY}.pub` в `authorized_keys` (права 700/600, владелец `deploy`). Если `VPS_SSH_KEY` пуст, после основного скрипта задаёт `deploy` пароль из `VPS_USER_PASSWORD` через `chpasswd` (пароль передаётся по stdin) и предупреждает, если в sshd выключен `PasswordAuthentication`.
 5. Настраивает `ufw`: SSH, 80, 443.
 6. Создаёт конфиг nginx для `VPS_DOMAIN`:
    - `root /var/www/buyer-cabinet/current;`
@@ -500,7 +503,7 @@ Cloudflare: если домен проксируется, на время вып
 ### `tools/deploy.sh`
 
 1. `set -Eeuo pipefail`; определяет корень репозитория, загружает `.env`, валидирует переменные; поддерживает `--dry-run` и `--skip-build`.
-2. Проверяет локальные зависимости (`npm`, `rsync`, `ssh`, `curl`) и SSH-доступ под `VPS_USER`.
+2. Проверяет локальные зависимости (`npm`, `rsync`, `ssh`, `curl`, а для парольного входа — `sshpass`) и SSH-доступ под `VPS_USER` по ключу `VPS_SSH_KEY` или, если он пуст, по паролю `VPS_USER_PASSWORD` (`sshpass -e`).
 3. Выполняет `npm ci` и production-сборку Quasar; убеждается, что `dist/spa/index.html` и `dist/spa/materials/invoice-demo.pdf` существуют.
 4. Создаёт на сервере релиз `releases/<UTC-метка>` (загрузка во временный каталог, затем атомарное переименование).
 5. Загружает `dist/spa/` через `rsync --delete` в этот релиз; выставляет разумные права (`chmod`).
@@ -511,7 +514,7 @@ Cloudflare: если домен проксируется, на время вып
 
 ### `tools/rollback.sh`
 
-Переключает `current` на предыдущий по времени (более старый) релиз из `releases/`, проверяет сайт и сообщает, на какой релиз выполнен откат. Можно указать конкретный релиз аргументом; поддерживается `--dry-run`. Если более старого релиза нет, команда завершается с понятной ошибкой.
+Переключает `current` на предыдущий по времени (более старый) релиз из `releases/`, проверяет сайт и сообщает, на какой релиз выполнен откат. Можно указать конкретный релиз аргументом; поддерживается `--dry-run`. Вход — по `VPS_SSH_KEY` или, если он пуст, по `VPS_USER_PASSWORD`. Если более старого релиза нет, команда завершается с понятной ошибкой.
 
 ### Проверка после публикации
 
@@ -547,6 +550,7 @@ Cloudflare: если домен проксируется, на время вып
 | Счёт не скачивается | Статический PDF в `public/materials`, `download`, E2E-проверка загрузки файла |
 | Проблемы с DNS/HTTPS на VPS | Проверка A-записи до certbot, понятные ошибки, Cloudflare DNS-only на время выпуска, `renew --dry-run` |
 | Секреты попадают в git или бандл | `.env` в `.gitignore`, только `VITE_*` в клиент, `.env.template` без значений, проверка `git check-ignore` |
+| Парольный SSH-доступ отключён на VPS | bootstrap проверяет `sshd -T` и предупреждает, если `PasswordAuthentication no`; SSH-конфиг не меняется без решения владельца |
 | Таймаут 24 часа | Сначала обязательный сценарий и деплой, затем полировка; этапы в `TODO.md` |
 
 ## 16. Этапы работ

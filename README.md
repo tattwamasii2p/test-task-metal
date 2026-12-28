@@ -115,11 +115,13 @@ npm run preview           # локальная раздача dist/spa → http:
 | `VITE_MOCK_LATENCY_MS` | Искусственная задержка mock-API в мс; если не задана — 250, в `.env.template` — 0 |
 | `VITE_APP_NAME` | Публичное название приложения (зарезервировано в `.env.template`) |
 | `VITE_ENABLE_MOCKS` | Публичный флаг режима mock; в прототипе всегда `true` |
+| `VPS_BOOTSTRAP_SSH_KEY`, `VPS_BOOTSTRAP_USER_PASSWORD` | Необязательный ключ или пароль root для `bootstrap-vps.sh`; при пустых значениях root входит по `VPS_SSH_KEY` |
+| `VPS_SSH_KEY`, `VPS_USER_PASSWORD` | Необязательный ключ или пароль пользователя `deploy` для `bootstrap-vps.sh`, `deploy.sh`, `rollback.sh` |
 | `VPS_*`, `LETSENCRYPT_EMAIL`, `KEEP_RELEASES` | Только для скриптов `tools/`; в бандл не попадают |
 
 ## Публикация на VPS
 
-Схема: 3LD-домен (например, `buyer-cabinet-demo.example.ru`) → A-запись на публичный IPv4 VPS с Ubuntu 22.04.x; nginx раздаёт статику из `/var/www/buyer-cabinet/current`; HTTPS — Let's Encrypt через Certbot. Сборка выполняется локально, Node.js на VPS не требуется. Требуются: VPS с публичным IPv4, доступ root по SSH-ключу (или паролю), настроенная A-запись 3LD на этот IPv4 и email для Let's Encrypt. DNS, сертификат и деплой выполняются только по явной команде владельца.
+Схема: 3LD-домен (например, `buyer-cabinet-demo.example.ru`) → A-запись на публичный IPv4 VPS с Ubuntu 22.04.x; nginx раздаёт статику из `/var/www/buyer-cabinet/current`; HTTPS — Let's Encrypt через Certbot. Сборка выполняется локально, Node.js на VPS не требуется. Требуются: VPS с публичным IPv4, доступ root по SSH-ключу или паролю, настроенная A-запись 3LD на этот IPv4 и email для Let's Encrypt. DNS, сертификат и деплой выполняются только по явной команде владельца.
 
 ### 1. Подготовить `.env`
 
@@ -131,18 +133,26 @@ VITE_MOCK_LATENCY_MS=0
 VPS_HOST=<публичный IPv4 VPS>
 VPS_PORT=22
 VPS_BOOTSTRAP_USER=root
-VPS_BOOTSTRAP_SSH_KEY=            # пусто — использовать VPS_SSH_KEY
-VPS_BOOTSTRAP_USER_PASSWORD=      # не рекомендуется; требует sshpass
+# Необязательно: ключ или пароль root (для пароля нужен sshpass)
+VPS_BOOTSTRAP_SSH_KEY=
+VPS_BOOTSTRAP_USER_PASSWORD=
 
 VPS_USER=deploy
-VPS_SSH_KEY=~/.ssh/id_ed25519
+# Необязательно: ключ deploy (рядом нужен .pub) или пароль deploy (нужен sshpass)
+VPS_SSH_KEY=
+VPS_USER_PASSWORD=
 VPS_DOMAIN=buyer-cabinet-demo.example.ru
 VPS_APP_DIR=/var/www/buyer-cabinet
 LETSENCRYPT_EMAIL=<email для Let's Encrypt>
 KEEP_RELEASES=5
 ```
 
-`VPS_SSH_KEY` — путь к приватному ключу; рядом должен лежать публичный `${VPS_SSH_KEY}.pub` (одна строка). Этот ключ добавляется пользователю `deploy`. Для root можно указать отдельный ключ в `VPS_BOOTSTRAP_SSH_KEY`.
+SSH-ключи необязательны: если ключ не задан, скрипты входят по паролю. Для парольного входа локально нужен `sshpass` (`sudo apt install sshpass`), пароль передаётся через переменную `SSHPASS` и `sshpass -e`, не попадает в аргументы процессов и логи.
+
+- **Root в `bootstrap-vps.sh`:** приоритет `VPS_BOOTSTRAP_SSH_KEY` → `VPS_BOOTSTRAP_USER_PASSWORD` → `VPS_SSH_KEY`. Если ключи пусты, используется пароль `VPS_BOOTSTRAP_USER_PASSWORD`.
+- **Пользователь `deploy`:** если `VPS_SSH_KEY` задан, публичный ключ `${VPS_SSH_KEY}.pub` (ровно одна строка) добавляется в `authorized_keys` при bootstrap, а `deploy.sh` и `rollback.sh` входят по ключу. Если `VPS_SSH_KEY` пуст, bootstrap задаёт пользователю `deploy` пароль из `VPS_USER_PASSWORD` через `chpasswd`, а деплой и откат входят по паролю.
+- Значения с пробелами или `#` в `.env` заключайте в кавычки (`'...'` или `"..."`). Пароли и ключи не коммитятся и не копируются на сервер.
+- Если на сервере в sshd выключен `PasswordAuthentication`, парольный вход не сработает: bootstrap выведет предупреждение и не будет менять SSH-конфиг (это отдельное решение владельца).
 
 ### 2. Настроить DNS и один раз подготовить сервер
 
@@ -155,7 +165,7 @@ chmod +x tools/*.sh
 ./tools/bootstrap-vps.sh                              # проверяет DNS и настраивает VPS
 ```
 
-`bootstrap-vps.sh` идемпотентно устанавливает `nginx`, `rsync`, `certbot`, `python3-certbot-nginx`, `ufw`, `curl`; создаёт пользователя `deploy`, каталоги `${VPS_APP_DIR}/releases` и `authorized_keys` из `${VPS_SSH_KEY}.pub`; настраивает UFW (SSH-порт, 80, 443); пишет конфиг nginx с SPA-fallback (`try_files $uri $uri/ /index.html`), кэшированием (`index.html` без кэша, `/assets/` — `immutable`, `/materials/` — отдельный кэш), gzip и security-заголовками; выпускает сертификат Let's Encrypt (если ещё нет и задан `LETSENCRYPT_EMAIL`) и проверяет `certbot renew --dry-run`. Root-доступ используется только на этом шаге; SSH-конфиг сервера скрипт не меняет. Флаг `--skip-dns-check` нужен, только если A-запись ещё не успела обновиться (например, из-за кэша DNS).
+`bootstrap-vps.sh` идемпотентно устанавливает `nginx`, `rsync`, `certbot`, `python3-certbot-nginx`, `ufw`, `curl`; создаёт пользователя `deploy` и каталоги `${VPS_APP_DIR}/releases`; добавляет `authorized_keys` из `${VPS_SSH_KEY}.pub` или, если `VPS_SSH_KEY` пуст, задаёт `deploy` пароль из `VPS_USER_PASSWORD`; настраивает UFW (SSH-порт, 80, 443); пишет конфиг nginx с SPA-fallback (`try_files $uri $uri/ /index.html`), кэшированием (`index.html` без кэша, `/assets/` — `immutable`, `/materials/` — отдельный кэш), gzip и security-заголовками; выпускает сертификат Let's Encrypt (если ещё нет и задан `LETSENCRYPT_EMAIL`) и проверяет `certbot renew --dry-run`. Root-доступ используется только на этом шаге; SSH-конфиг сервера скрипт не меняет. Флаг `--skip-dns-check` нужен, только если A-запись ещё не успела обновиться (например, из-за кэша DNS).
 
 ### 3. Деплой и откат
 
@@ -166,7 +176,7 @@ chmod +x tools/*.sh
 ./tools/rollback.sh 20261228T101500Z   # или на конкретный релиз
 ```
 
-`deploy.sh` проверяет `.env`, зависимости и SSH-доступ под `VPS_USER`; выполняет `npm ci` и `npm run build`; проверяет `dist/spa/index.html` и `dist/spa/materials/invoice-demo.pdf`; загружает `dist/spa` через `rsync --delete` во временный каталог, атомарно переименовывает его в `releases/<UTC-метка>`, атомарно переключает symlink `current` через `mv -T`; ротирует старые релизы, сохраняя `KEEP_RELEASES` последних (текущий и предыдущий защищены). Затем проверяет `https://$VPS_DOMAIN/`, прямой маршрут `/orders/853933` и PDF с `Content-Type: application/pdf`; при ошибке подсказывает `rollback.sh`. На сервер передаётся только `dist/spa`, без `.env` и ключей. Доступны `--skip-build` (использовать готовый `dist/spa`) и `--dry-run`; у `rollback.sh` тоже есть `--dry-run`.
+`deploy.sh` проверяет `.env`, зависимости и SSH-доступ под `VPS_USER` (по ключу `VPS_SSH_KEY` или паролю `VPS_USER_PASSWORD`); выполняет `npm ci` и `npm run build`; проверяет `dist/spa/index.html` и `dist/spa/materials/invoice-demo.pdf`; загружает `dist/spa` через `rsync --delete` во временный каталог, атомарно переименовывает его в `releases/<UTC-метка>`, атомарно переключает symlink `current` через `mv -T`; ротирует старые релизы, сохраняя `KEEP_RELEASES` последних (текущий и предыдущий защищены). Затем проверяет `https://$VPS_DOMAIN/`, прямой маршрут `/orders/853933` и PDF с `Content-Type: application/pdf`; при ошибке подсказывает `rollback.sh`. На сервер передаётся только `dist/spa`, без `.env` и ключей. Доступны `--skip-build` (использовать готовый `dist/spa`) и `--dry-run`; у `rollback.sh` тоже есть `--dry-run` и тот же выбор ключа/пароля.
 
 После публикации проверяются HTTPS, редирект с HTTP, PDF, прямой маршрут `/orders/853933`, `systemctl status nginx`, `certbot renew --dry-run`, повторный деплой и откат. При использовании Cloudflare запись на время выпуска сертификата переводят в DNS-only, затем включают прокси и режим SSL/TLS **Full (strict)**. Полное описание шагов и конфигурации — в [`docs/PLAN1.md`](docs/PLAN1.md#13-деплой-на-vps-ubuntu-2204x).
 

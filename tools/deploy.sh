@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Сборка production-версии и атомарный деплой на VPS под пользователем deploy.
+# Вход — по ключу VPS_SSH_KEY или, если он пуст, по паролю VPS_USER_PASSWORD (sshpass).
 # Скрипт не копирует .env и ключи на сервер; на VPS загружается только dist/spa.
 set -Eeuo pipefail
 
@@ -12,7 +13,8 @@ usage() {
 Использование: tools/deploy.sh [--dry-run] [--skip-build]
 
 Что делает:
-  1. Проверяет .env, локальные зависимости и SSH-доступ под VPS_USER.
+  1. Проверяет .env, локальные зависимости и SSH-доступ под VPS_USER
+     (по ключу VPS_SSH_KEY или, если он пуст, по паролю VPS_USER_PASSWORD).
   2. Выполняет npm ci и npm run build (если не указан --skip-build).
   3. Загружает dist/spa во временный каталог релиза и переименовывает его
      в releases/<UTC-метка>.
@@ -53,8 +55,10 @@ VPS_PORT="${VPS_PORT:-22}"
 VPS_USER="${VPS_USER:-deploy}"
 VPS_APP_DIR="${VPS_APP_DIR:-/var/www/buyer-cabinet}"
 KEEP_RELEASES="${KEEP_RELEASES:-5}"
+VPS_SSH_KEY="${VPS_SSH_KEY:-}"
+VPS_USER_PASSWORD="${VPS_USER_PASSWORD:-}"
 
-require_env VPS_HOST VPS_DOMAIN VPS_SSH_KEY
+require_env VPS_HOST VPS_DOMAIN
 validate_host "$VPS_HOST" || die "VPS_HOST содержит недопустимые символы."
 validate_domain "$VPS_DOMAIN" || die "VPS_DOMAIN должен быть корректным доменным именем."
 validate_port "$VPS_PORT" || die "VPS_PORT должен быть целым числом от 1 до 65535."
@@ -62,11 +66,9 @@ validate_user "$VPS_USER" || die "VPS_USER содержит недопустим
 validate_app_dir "$VPS_APP_DIR" || die "VPS_APP_DIR должен быть абсолютным путём без пробелов/метасимволов и не корнем (/)."
 [[ "$KEEP_RELEASES" =~ ^[1-9][0-9]*$ ]] || die "KEEP_RELEASES должен быть целым положительным числом (обычно 5)."
 
-SSH_KEY_PATH="$(expand_home "$VPS_SSH_KEY")"
-[[ -r "$SSH_KEY_PATH" ]] || die "Не найден приватный SSH-ключ ${SSH_KEY_PATH}. Проверьте VPS_SSH_KEY в .env."
-[[ -f "$SSH_KEY_PATH" ]] || die "VPS_SSH_KEY должен указывать на файл приватного ключа."
-
 require_cmd npm rsync ssh curl
+configure_ssh_auth "$VPS_SSH_KEY" "$VPS_USER_PASSWORD" "$VPS_PORT" "VPS_SSH_KEY" "VPS_USER_PASSWORD"
+AUTH_DESC="$(ssh_auth_description "$SSH_AUTH_MODE" "$SSH_KEY_PATH" "VPS_USER_PASSWORD")"
 
 DIST_DIR="$ROOT_DIR/dist/spa"
 RELEASE="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -76,7 +78,6 @@ RELEASE_DIR="${RELEASES_DIR}/${RELEASE}"
 STAGING_REMOTE="${RELEASES_DIR}/.staging-${RELEASE}-$$"
 
 SSH_TARGET="${VPS_USER}@${VPS_HOST}"
-build_ssh_base "$SSH_KEY_PATH" "$VPS_PORT"
 
 verify_artifacts() {
   [[ -f "${DIST_DIR}/index.html" ]] || die "Не найден ${DIST_DIR}/index.html. Соберите проект командой npm run build."
@@ -128,7 +129,7 @@ if $DRY_RUN; then
   else
     log "DRY-RUN: будут выполнены npm ci и npm run build в ${ROOT_DIR}."
   fi
-  log "DRY-RUN: SSH ${VPS_USER}@${VPS_HOST}:${VPS_PORT} (ключ ${SSH_KEY_PATH}), проверка ${RELEASES_DIR}."
+  log "DRY-RUN: SSH ${VPS_USER}@${VPS_HOST}:${VPS_PORT} (${AUTH_DESC}), проверка ${RELEASES_DIR}."
   log "DRY-RUN: rsync dist/spa/ → ${STAGING_REMOTE}/, затем mv в ${RELEASE_DIR}."
   log "DRY-RUN: переключение ${VPS_APP_DIR}/current → releases/${RELEASE}; ротация до ${KEEP_RELEASES} релизов."
   log "DRY-RUN: healthcheck https://${VPS_DOMAIN}/, /orders/853933 и /materials/invoice-demo.pdf."
@@ -148,7 +149,7 @@ verify_artifacts
 
 log "Проверяю SSH-доступ и каталоги на сервере..."
 if ! "${SSH_BASE[@]}" "$SSH_TARGET" "test -d $(shell_quote "$RELEASES_DIR") && test -w $(shell_quote "$RELEASES_DIR") && command -v rsync >/dev/null 2>&1"; then
-  die "Нет SSH-доступа под ${SSH_TARGET} или не готов каталог ${RELEASES_DIR}. Сначала выполните tools/bootstrap-vps.sh."
+  die "Нет SSH-доступа под ${SSH_TARGET} (${AUTH_DESC}) или не готов каталог ${RELEASES_DIR}. Проверьте доступ и сначала выполните tools/bootstrap-vps.sh."
 fi
 
 STAGING_REMOTE=""

@@ -51,22 +51,21 @@ load_env_file "$ENV_FILE"
 VPS_PORT="${VPS_PORT:-22}"
 VPS_USER="${VPS_USER:-deploy}"
 VPS_APP_DIR="${VPS_APP_DIR:-/var/www/buyer-cabinet}"
+VPS_SSH_KEY="${VPS_SSH_KEY:-}"
+VPS_USER_PASSWORD="${VPS_USER_PASSWORD:-}"
 
-require_env VPS_HOST VPS_DOMAIN VPS_SSH_KEY
+require_env VPS_HOST VPS_DOMAIN
 validate_host "$VPS_HOST" || die "VPS_HOST содержит недопустимые символы."
 validate_domain "$VPS_DOMAIN" || die "VPS_DOMAIN должен быть корректным доменным именем."
 validate_port "$VPS_PORT" || die "VPS_PORT должен быть целым числом от 1 до 65535."
 validate_user "$VPS_USER" || die "VPS_USER содержит недопустимые символы."
 validate_app_dir "$VPS_APP_DIR" || die "VPS_APP_DIR должен быть абсолютным путём без пробелов/метасимволов и не корнем (/)."
 
-SSH_KEY_PATH="$(expand_home "$VPS_SSH_KEY")"
-[[ -r "$SSH_KEY_PATH" ]] || die "Не найден приватный SSH-ключ ${SSH_KEY_PATH}. Проверьте VPS_SSH_KEY в .env."
-[[ -f "$SSH_KEY_PATH" ]] || die "VPS_SSH_KEY должен указывать на файл приватного ключа."
-
 require_cmd ssh curl
+configure_ssh_auth "$VPS_SSH_KEY" "$VPS_USER_PASSWORD" "$VPS_PORT" "VPS_SSH_KEY" "VPS_USER_PASSWORD"
+AUTH_DESC="$(ssh_auth_description "$SSH_AUTH_MODE" "$SSH_KEY_PATH" "VPS_USER_PASSWORD")"
 
 SSH_TARGET="${VPS_USER}@${VPS_HOST}"
-build_ssh_base "$SSH_KEY_PATH" "$VPS_PORT"
 
 read -r -d '' ROLLBACK_SCRIPT <<'REMOTE' || true
 set -Eeuo pipefail
@@ -141,7 +140,7 @@ if $DRY_RUN; then
   mode="plan"
 fi
 
-plan_output="$(printf '%s\n' "$ROLLBACK_SCRIPT" | "${SSH_BASE[@]}" "$SSH_TARGET" "bash -s -- $(quote_args "$VPS_APP_DIR" "$REQUESTED_RELEASE" "$mode")")" || die "Не удалось выполнить откат на сервере. Проверьте SSH-доступ и наличие релизов в ${VPS_APP_DIR}/releases."
+plan_output="$(printf '%s\n' "$ROLLBACK_SCRIPT" | "${SSH_BASE[@]}" "$SSH_TARGET" "bash -s -- $(quote_args "$VPS_APP_DIR" "$REQUESTED_RELEASE" "$mode")")" || die "Не удалось выполнить откат на сервере (SSH ${SSH_TARGET}: ${AUTH_DESC}). Проверьте SSH-доступ и наличие релизов в ${VPS_APP_DIR}/releases."
 
 plan_current="$(sed -n 's/^PLAN_CURRENT=//p' <<< "$plan_output" | head -n 1)"
 plan_target="$(sed -n 's/^PLAN_TARGET=//p' <<< "$plan_output" | head -n 1)"

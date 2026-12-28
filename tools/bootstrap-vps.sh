@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Первичная настройка VPS (Ubuntu 22.04.x) под статический деплой кабинета покупателя.
 # Запускается один раз (идемпотентно) под root по SSH ключу или паролю из .env.
+# SSH-ключи необязательны: если ключ не задан, используется вход по паролю (sshpass).
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,9 +14,12 @@ usage() {
 
 Что делает:
   1. Проверяет .env и A-запись домена VPS_DOMAIN (если не указан --skip-dns-check).
-  2. Подключается к VPS по SSH под VPS_BOOTSTRAP_USER (по умолчанию root).
+  2. Подключается к VPS по SSH под VPS_BOOTSTRAP_USER (ключ
+     VPS_BOOTSTRAP_SSH_KEY/VPS_SSH_KEY или пароль VPS_BOOTSTRAP_USER_PASSWORD).
   3. Устанавливает nginx, rsync, certbot, python3-certbot-nginx, ufw, curl.
-  4. Создаёт пользователя deploy, каталоги релизов и добавляет публичный SSH-ключ.
+  4. Создаёт пользователя deploy и каталоги релизов; добавляет публичный ключ
+     из VPS_SSH_KEY.pub или, если VPS_SSH_KEY пуст, задаёт пароль
+     VPS_USER_PASSWORD для входа deploy по паролю.
   5. Настраивает UFW (SSH-порт, 80, 443) и nginx с SPA-fallback и HTTPS.
   6. Выпускает сертификат Let's Encrypt, если задан LETSENCRYPT_EMAIL.
 
@@ -52,11 +56,13 @@ VPS_PORT="${VPS_PORT:-22}"
 VPS_BOOTSTRAP_USER="${VPS_BOOTSTRAP_USER:-root}"
 VPS_USER="${VPS_USER:-deploy}"
 VPS_APP_DIR="${VPS_APP_DIR:-/var/www/buyer-cabinet}"
+VPS_SSH_KEY="${VPS_SSH_KEY:-}"
 VPS_BOOTSTRAP_SSH_KEY="${VPS_BOOTSTRAP_SSH_KEY:-}"
 VPS_BOOTSTRAP_USER_PASSWORD="${VPS_BOOTSTRAP_USER_PASSWORD:-}"
+VPS_USER_PASSWORD="${VPS_USER_PASSWORD:-}"
 LETSENCRYPT_EMAIL="${LETSENCRYPT_EMAIL:-}"
 
-require_env VPS_HOST VPS_DOMAIN VPS_SSH_KEY
+require_env VPS_HOST VPS_DOMAIN
 validate_host "$VPS_HOST" || die "VPS_HOST должен быть IPv4-адресом или доменом без пробелов и спецсимволов."
 validate_ipv4 "$VPS_HOST" || die "VPS_HOST должен быть публичным IPv4-адресом (например, 203.0.113.10)."
 validate_domain "$VPS_DOMAIN" || die "VPS_DOMAIN должен быть корректным доменным именем (например, demo.example.ru)."
@@ -69,28 +75,45 @@ if [[ -n "$LETSENCRYPT_EMAIL" ]] && [[ ! "$LETSENCRYPT_EMAIL" =~ ^[^[:space:]@]+
   die "LETSENCRYPT_EMAIL не похож на email-адрес."
 fi
 
-DEPLOY_KEY_PATH="$(expand_home "$VPS_SSH_KEY")"
-DEPLOY_PUBKEY_PATH="${DEPLOY_KEY_PATH}.pub"
-BOOTSTRAP_KEY_RAW="${VPS_BOOTSTRAP_SSH_KEY:-$VPS_SSH_KEY}"
-BOOTSTRAP_KEY_PATH="$(expand_home "$BOOTSTRAP_KEY_RAW")"
+# Доступ пользователя deploy: ключ VPS_SSH_KEY (и ${VPS_SSH_KEY}.pub) или пароль.
+DEPLOY_KEY_PATH=""
+DEPLOY_PUBKEY=""
+DEPLOY_AUTH_MODE=""
 
-[[ -r "$DEPLOY_PUBKEY_PATH" ]] || die "Не найден публичный ключ ${DEPLOY_PUBKEY_PATH}. Создайте ключ (ssh-keygen -t ed25519) или поправьте VPS_SSH_KEY."
-DEPLOY_PUBKEY="$(tr -d '\r' < "$DEPLOY_PUBKEY_PATH")"
-[[ -n "$DEPLOY_PUBKEY" ]] || die "Файл ${DEPLOY_PUBKEY_PATH} пуст."
-[[ "$DEPLOY_PUBKEY" != *$'\n'* ]] || die "Файл ${DEPLOY_PUBKEY_PATH} должен содержать ровно один публичный ключ."
-[[ "$DEPLOY_PUBKEY" =~ ^(ssh-|ecdsa-|sk-) ]] || die "Файл ${DEPLOY_PUBKEY_PATH} не похож на публичный SSH-ключ."
-
-if [[ -n "$VPS_BOOTSTRAP_USER_PASSWORD" ]]; then
-  require_cmd ssh sshpass
-  export SSHPASS="$VPS_BOOTSTRAP_USER_PASSWORD"
-  SSH_ROOT_BASE=(sshpass -e ssh -p "$VPS_PORT" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new)
-  SSH_ROOT_BASE+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no)
+if [[ -n "$VPS_SSH_KEY" ]]; then
+  DEPLOY_KEY_PATH="$(expand_home "$VPS_SSH_KEY")"
+  DEPLOY_PUBKEY_PATH="${DEPLOY_KEY_PATH}.pub"
+  [[ -f "$DEPLOY_KEY_PATH" ]] || die "Не найден приватный SSH-ключ ${DEPLOY_KEY_PATH}. Проверьте VPS_SSH_KEY в .env или оставьте переменную пустой для входа deploy по паролю."
+  [[ -r "$DEPLOY_KEY_PATH" ]] || die "Нет прав на чтение приватного SSH-ключа ${DEPLOY_KEY_PATH}."
+  [[ -r "$DEPLOY_PUBKEY_PATH" ]] || die "Не найден публичный ключ ${DEPLOY_PUBKEY_PATH}. Создайте ключ (ssh-keygen -t ed25519), поправьте VPS_SSH_KEY или оставьте его пустым для входа deploy по паролю (VPS_USER_PASSWORD)."
+  DEPLOY_PUBKEY="$(tr -d '\r' < "$DEPLOY_PUBKEY_PATH")"
+  [[ -n "$DEPLOY_PUBKEY" ]] || die "Файл ${DEPLOY_PUBKEY_PATH} пуст."
+  [[ "$DEPLOY_PUBKEY" != *$'\n'* ]] || die "Файл ${DEPLOY_PUBKEY_PATH} должен содержать ровно один публичный ключ."
+  [[ "$DEPLOY_PUBKEY" =~ ^(ssh-|ecdsa-|sk-) ]] || die "Файл ${DEPLOY_PUBKEY_PATH} не похож на публичный SSH-ключ."
+  DEPLOY_AUTH_MODE="key"
 else
-  [[ -r "$BOOTSTRAP_KEY_PATH" ]] || die "Не найден приватный ключ ${BOOTSTRAP_KEY_PATH}. Проверьте VPS_BOOTSTRAP_SSH_KEY/VPS_SSH_KEY."
-  require_cmd ssh
-  SSH_ROOT_BASE=(ssh -p "$VPS_PORT" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new)
-  SSH_ROOT_BASE+=(-i "$BOOTSTRAP_KEY_PATH" -o BatchMode=yes -o IdentitiesOnly=yes)
+  [[ -n "$VPS_USER_PASSWORD" ]] || die "Не задан VPS_SSH_KEY и пуст VPS_USER_PASSWORD. Укажите SSH-ключ (рядом нужен публичный .pub) или пароль пользователя ${VPS_USER} в .env."
+  [[ "$VPS_USER_PASSWORD" != *$'\n'* && "$VPS_USER_PASSWORD" != *$'\r'* ]] || die "VPS_USER_PASSWORD не должен содержать переводы строк."
+  DEPLOY_AUTH_MODE="password"
 fi
+
+# Доступ root/bootstrap: явный ключ root, затем пароль root, затем VPS_SSH_KEY.
+BOOTSTRAP_KEY_RAW=""
+BOOTSTRAP_PASSWORD=""
+if [[ -n "$VPS_BOOTSTRAP_SSH_KEY" ]]; then
+  BOOTSTRAP_KEY_RAW="$VPS_BOOTSTRAP_SSH_KEY"
+elif [[ -n "$VPS_BOOTSTRAP_USER_PASSWORD" ]]; then
+  BOOTSTRAP_PASSWORD="$VPS_BOOTSTRAP_USER_PASSWORD"
+elif [[ -n "$VPS_SSH_KEY" ]]; then
+  BOOTSTRAP_KEY_RAW="$VPS_SSH_KEY"
+else
+  die "Не задан ключ для ${VPS_BOOTSTRAP_USER} (VPS_BOOTSTRAP_SSH_KEY/VPS_SSH_KEY) и пуст VPS_BOOTSTRAP_USER_PASSWORD. Укажите ключ или пароль в .env."
+fi
+
+configure_ssh_auth "$BOOTSTRAP_KEY_RAW" "$BOOTSTRAP_PASSWORD" "$VPS_PORT" "VPS_BOOTSTRAP_SSH_KEY/VPS_SSH_KEY" "VPS_BOOTSTRAP_USER_PASSWORD"
+SSH_ROOT_BASE=("${SSH_BASE[@]}")
+ROOT_AUTH_MODE="$SSH_AUTH_MODE"
+ROOT_KEY_PATH="$SSH_KEY_PATH"
 
 ROOT_TARGET="${VPS_BOOTSTRAP_USER}@${VPS_HOST}"
 
@@ -137,7 +160,7 @@ ssh_port="$6"
 log() { printf '[vps] %s\n' "$*"; }
 fail() { printf '[vps] ОШИБКА: %s\n' "$*" >&2; exit 1; }
 
-[[ -n "$domain" && -n "$deploy_user" && -n "$app_dir" && -n "$pubkey" ]] || fail "Не переданы обязательные аргументы настройки."
+[[ -n "$domain" && -n "$deploy_user" && -n "$app_dir" ]] || fail "Не переданы обязательные аргументы настройки."
 case "$app_dir" in
   /|''|*' '*|*'..'*) fail "Недопустимый VPS_APP_DIR: $app_dir" ;;
 esac
@@ -157,20 +180,28 @@ fi
 deploy_home="$(getent passwd "$deploy_user" | cut -d: -f6)"
 [[ -n "$deploy_home" ]] || fail "Не удалось определить домашний каталог пользователя ${deploy_user}."
 
-install -d -m 0700 -o "$deploy_user" -g "$deploy_user" "${deploy_home}/.ssh"
-auth_file="${deploy_home}/.ssh/authorized_keys"
-touch "$auth_file"
-chown "${deploy_user}:${deploy_user}" "$auth_file"
-chmod 600 "$auth_file"
+if [[ -n "$pubkey" ]]; then
+  install -d -m 0700 -o "$deploy_user" -g "$deploy_user" "${deploy_home}/.ssh"
+  auth_file="${deploy_home}/.ssh/authorized_keys"
+  touch "$auth_file"
+  chown "${deploy_user}:${deploy_user}" "$auth_file"
+  chmod 600 "$auth_file"
 
-if ! grep -qxF -- "$pubkey" "$auth_file"; then
-  if [[ -s "$auth_file" ]] && [[ "$(tail -c 1 "$auth_file" | wc -l)" -eq 0 ]]; then
-    printf '\n' >> "$auth_file"
+  if ! grep -qxF -- "$pubkey" "$auth_file"; then
+    if [[ -s "$auth_file" ]] && [[ "$(tail -c 1 "$auth_file" | wc -l)" -eq 0 ]]; then
+      printf '\n' >> "$auth_file"
+    fi
+    printf '%s\n' "$pubkey" >> "$auth_file"
+    log "Публичный ключ добавлен пользователю ${deploy_user}."
+  else
+    log "Публичный ключ уже присутствует у пользователя ${deploy_user}."
   fi
-  printf '%s\n' "$pubkey" >> "$auth_file"
-  log "Публичный ключ добавлен пользователю ${deploy_user}."
 else
-  log "Публичный ключ уже присутствует у пользователя ${deploy_user}."
+  log "Публичный ключ deploy не задан — пользователь ${deploy_user} будет входить по паролю."
+  sshd_effective="$(sshd -T 2>/dev/null || true)"
+  if [[ -n "$sshd_effective" ]] && ! grep -qi '^passwordauthentication yes' <<< "$sshd_effective"; then
+    log "ВНИМАНИЕ: на сервере PasswordAuthentication выключен. Включите его для входа ${deploy_user} по паролю (скрипт не меняет SSH-конфиг)."
+  fi
 fi
 
 log "Готовлю каталоги приложения: ${app_dir}"
@@ -349,9 +380,15 @@ log "Готово. Проверьте вход под ${deploy_user} и выпо
 REMOTE
 
 if $DRY_RUN; then
-  log "DRY-RUN: подключение к ${ROOT_TARGET}:${VPS_PORT} не выполняется."
+  root_auth_desc="$(ssh_auth_description "$ROOT_AUTH_MODE" "$ROOT_KEY_PATH" "VPS_BOOTSTRAP_USER_PASSWORD")"
+  log "DRY-RUN: подключение к ${ROOT_TARGET}:${VPS_PORT} не выполняется (SSH ${VPS_BOOTSTRAP_USER}: ${root_auth_desc})."
   log "DRY-RUN: будут установлены nginx, rsync, certbot, python3-certbot-nginx, ufw, curl."
-  log "DRY-RUN: пользователь ${VPS_USER}, каталоги ${VPS_APP_DIR}/releases, UFW (${VPS_PORT}, 80, 443)."
+  log "DRY-RUN: каталоги ${VPS_APP_DIR}/releases, UFW (${VPS_PORT}, 80, 443)."
+  if [[ "$DEPLOY_AUTH_MODE" == "key" ]]; then
+    log "DRY-RUN: пользователь ${VPS_USER}; публичный ключ ${DEPLOY_PUBKEY_PATH} будет добавлен в authorized_keys, deploy войдёт по ключу ${DEPLOY_KEY_PATH}."
+  else
+    log "DRY-RUN: пользователь ${VPS_USER}; пароль SSH из VPS_USER_PASSWORD будет задан через chpasswd, deploy войдёт по паролю (sshpass)."
+  fi
   log "DRY-RUN: nginx для ${VPS_DOMAIN}, root ${VPS_APP_DIR}/current; SPA-fallback и заголовки кэширования."
   if [[ -n "$LETSENCRYPT_EMAIL" ]]; then
     log "DRY-RUN: на сервере будет проверен существующий сертификат ${VPS_DOMAIN}; при отсутствии — выпуск Let's Encrypt (email ${LETSENCRYPT_EMAIL}) и certbot renew --dry-run."
@@ -364,6 +401,16 @@ fi
 
 log "Подключаюсь к ${ROOT_TARGET}:${VPS_PORT} и настраиваю VPS..."
 remote_command="bash -s -- $(quote_args "$VPS_DOMAIN" "$VPS_USER" "$VPS_APP_DIR" "$DEPLOY_PUBKEY" "$LETSENCRYPT_EMAIL" "$VPS_PORT")"
-printf '%s\n' "$REMOTE_SCRIPT" | "${SSH_ROOT_BASE[@]}" "$ROOT_TARGET" "$remote_command"
+root_auth_desc="$(ssh_auth_description "$ROOT_AUTH_MODE" "$ROOT_KEY_PATH" "VPS_BOOTSTRAP_USER_PASSWORD")"
+if ! printf '%s\n' "$REMOTE_SCRIPT" | "${SSH_ROOT_BASE[@]}" "$ROOT_TARGET" "$remote_command"; then
+  die "Не удалось подключиться к ${ROOT_TARGET}:${VPS_PORT} или выполнить настройку (SSH ${VPS_BOOTSTRAP_USER}: ${root_auth_desc}). Проверьте доступ, пароль/ключ и что вход по паролю разрешён на сервере."
+fi
+
+if [[ "$DEPLOY_AUTH_MODE" == "password" ]]; then
+  log "Задаю пароль SSH для пользователя ${VPS_USER} из VPS_USER_PASSWORD..."
+  if ! printf '%s:%s\n' "$VPS_USER" "$VPS_USER_PASSWORD" | "${SSH_ROOT_BASE[@]}" "$ROOT_TARGET" "chpasswd"; then
+    die "Не удалось задать пароль пользователю ${VPS_USER}. Проверьте SSH-доступ и VPS_USER_PASSWORD."
+  fi
+fi
 
 log "Bootstrap завершён. Следующий шаг: tools/deploy.sh (после заполнения LETSENCRYPT_EMAIL, если HTTPS ещё не настроен)."

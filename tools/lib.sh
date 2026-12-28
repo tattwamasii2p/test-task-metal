@@ -162,6 +162,63 @@ build_ssh_base() {
   SSH_BASE+=(-i "$key_path" -o BatchMode=yes -o IdentitiesOnly=yes)
 }
 
+# Вход по паролю через sshpass -e: пароль берётся из SSHPASS и не попадает в аргументы.
+build_ssh_password_base() {
+  local port="$1"
+
+  require_cmd ssh sshpass
+  SSH_BASE=(sshpass -e ssh -p "$port" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new)
+  SSH_BASE+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
+}
+
+# Настраивает SSH_BASE: ключ, если он задан, иначе пароль.
+# Аргументы: key_raw password port key_label password_label.
+# Результат: SSH_AUTH_MODE=key|password, SSH_KEY_PATH (для ключа), SSHPASS (для пароля).
+configure_ssh_auth() {
+  local key_raw="$1"
+  local password="$2"
+  local port="$3"
+  local key_label="$4"
+  local password_label="$5"
+
+  SSH_AUTH_MODE=""
+  SSH_KEY_PATH=""
+
+  if [[ -n "$key_raw" ]]; then
+    SSH_KEY_PATH="$(expand_home "$key_raw")"
+    [[ -f "$SSH_KEY_PATH" ]] || die "Не найден файл приватного SSH-ключа ${SSH_KEY_PATH}. Проверьте ${key_label} в .env или оставьте переменную пустой для входа по паролю (${password_label})."
+    [[ -r "$SSH_KEY_PATH" ]] || die "Нет прав на чтение приватного SSH-ключа ${SSH_KEY_PATH}."
+    require_cmd ssh
+    SSH_AUTH_MODE="key"
+    build_ssh_base "$SSH_KEY_PATH" "$port"
+    return 0
+  fi
+
+  if [[ -z "$password" ]]; then
+    die "Не задан SSH-ключ (${key_label}) и пуст пароль (${password_label}). Укажите путь к ключу или пароль в .env."
+  fi
+  if [[ "$password" == *$'\n'* || "$password" == *$'\r'* ]]; then
+    die "${password_label} не должен содержать переводы строк."
+  fi
+
+  export SSHPASS="$password"
+  SSH_AUTH_MODE="password"
+  build_ssh_password_base "$port"
+}
+
+# Короткое описание способа входа для логов и dry-run (без секретов).
+ssh_auth_description() {
+  local mode="$1"
+  local key_path="$2"
+  local password_label="$3"
+
+  if [[ "$mode" == "key" ]]; then
+    printf 'ключ %s' "$key_path"
+  else
+    printf 'пароль из %s (sshpass)' "$password_label"
+  fi
+}
+
 rsync_remote_shell() {
   local quoted=""
   local arg
