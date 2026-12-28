@@ -105,7 +105,7 @@
   - [x] создание `deploy`, каталогов релизов, добавление публичного ключа;
   - [x] `ufw`: SSH, 80, 443;
   - [x] конфиг nginx: SPA-fallback, кэш, заголовки, gzip, PDF;
-  - [x] выпуск сертификата и `certbot renew --dry-run` (если задан email);
+  - [x] выпуск сертификата (если задан email); `certbot renew --dry-run` — только с флагом `--simulate-cert-renewal-dry-run`;
   - [x] понятные ошибки, идемпотентность.
 - [x] `tools/deploy.sh`:
   - [x] `set -Eeuo pipefail`, загрузка `.env`, проверка переменных и зависимостей;

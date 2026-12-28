@@ -495,7 +495,7 @@ KEEP_RELEASES=5
    - `/materials/` — отдельный кэш и корректный `application/pdf`;
    - gzip для текстовых ресурсов;
    - безопасности: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` с отключёнными камерами/геолокацией/микрофоном.
-7. Если сертификат для `VPS_DOMAIN` уже есть — применяет HTTPS-конфигурацию и проверяет `certbot renew --dry-run`. Если сертификата нет и задан `LETSENCRYPT_EMAIL` — выпускает сертификат `certbot --nginx --redirect --no-eff-email -m "$LETSENCRYPT_EMAIL" -d "$VPS_DOMAIN"` и проверяет `certbot renew --dry-run`. Флаг `--simulate-cert-renewal-dry-run` (по умолчанию `false`) вместо реального `certbot renew --dry-run` только логирует симуляцию успешной проверки автопродления. Без email и сертификата сайт временно работает по HTTP с предупреждением.
+7. Если сертификат для `VPS_DOMAIN` уже есть — применяет HTTPS-конфигурацию. Если сертификата нет и задан `LETSENCRYPT_EMAIL` — выпускает сертификат `certbot --nginx --redirect --no-eff-email -m "$LETSENCRYPT_EMAIL" -d "$VPS_DOMAIN"`. Проверка автопродления `certbot renew --dry-run` выполняется только при явном флаге `--simulate-cert-renewal-dry-run` (по умолчанию `false` — проверка пропускается). Без email и сертификата сайт временно работает по HTTP с предупреждением.
 8. Не отключает root-доступ автоматически; вопрос ужесточения SSH выносится в отдельный шаг после проверки входа под `deploy`.
 
 Cloudflare: если домен проксируется, на время выпуска сертификата запись переводят в DNS-only, затем включают прокси и режим SSL/TLS **Full (strict)**. Вариант с DNS-01 и Cloudflare API-токеном в плане не обязателен.
