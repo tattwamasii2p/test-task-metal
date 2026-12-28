@@ -172,6 +172,9 @@ case "$simulate_cert_renewal_dry_run" in
   true | false) ;;
   *) fail "Недопустимое значение simulate_cert_renewal_dry_run: $simulate_cert_renewal_dry_run" ;;
 esac
+if [[ "$simulate_cert_renewal_dry_run" == "true" ]]; then
+  log "Режим: проверка автопродления сертификата симулируется (certbot renew --dry-run не выполняется)."
+fi
 case "$app_dir" in
   /|''|*' '*|*'..'*) fail "Недопустимый VPS_APP_DIR: $app_dir" ;;
 esac
@@ -422,6 +425,11 @@ if $DRY_RUN; then
   exit 0
 fi
 
+if $SIMULATE_CERT_RENEWAL_DRY_RUN; then
+  log "Проверка автопродления сертификата: режим симуляции (--simulate-cert-renewal-dry-run), certbot renew --dry-run выполняться не будет."
+else
+  log "Проверка автопродления сертификата: обычный режим (certbot renew --dry-run будет выполнен, если есть сертификат)."
+fi
 log "Подключаюсь к ${ROOT_TARGET}:${VPS_PORT} и настраиваю VPS..."
 remote_command="bash -s -- $(quote_args "$VPS_DOMAIN" "$VPS_USER" "$VPS_APP_DIR" "$DEPLOY_PUBKEY" "$LETSENCRYPT_EMAIL" "$VPS_PORT" "$SIMULATE_CERT_RENEWAL_DRY_RUN")"
 root_auth_desc="$(ssh_auth_description "$ROOT_AUTH_MODE" "$ROOT_KEY_PATH" "VPS_BOOTSTRAP_USER_PASSWORD")"
