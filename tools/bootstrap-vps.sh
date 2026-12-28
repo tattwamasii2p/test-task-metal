@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 usage() {
   cat <<'EOF'
-Использование: tools/bootstrap-vps.sh [--dry-run] [--skip-dns-check]
+Использование: tools/bootstrap-vps.sh [--dry-run] [--skip-dns-check] [--simulate-cert-renewal-dry-run]
 
 Что делает:
   1. Проверяет .env и A-запись домена VPS_DOMAIN (если не указан --skip-dns-check).
@@ -24,19 +24,25 @@ usage() {
   6. Выпускает сертификат Let's Encrypt, если задан LETSENCRYPT_EMAIL.
 
 Флаги:
-  --dry-run          Показать план действий без подключения к серверу.
-  --skip-dns-check   Не проверять соответствие A-записи VPS_DOMAIN и VPS_HOST.
-  -h, --help         Показать эту справку.
+  --dry-run                           Показать план действий без подключения к серверу.
+  --skip-dns-check                    Не проверять соответствие A-записи VPS_DOMAIN и VPS_HOST.
+  --simulate-cert-renewal-dry-run     Имитировать проверку автопродления сертификата:
+                                      не выполнять certbot renew --dry-run на сервере,
+                                      а только сообщить об успешной симуляции.
+                                      По умолчанию выключено (проверка выполняется).
+  -h, --help                          Показать эту справку.
 EOF
 }
 
 DRY_RUN=false
 SKIP_DNS_CHECK=false
+SIMULATE_CERT_RENEWAL_DRY_RUN=false
 
 while (($# > 0)); do
   case "$1" in
     --dry-run) DRY_RUN=true ;;
     --skip-dns-check) SKIP_DNS_CHECK=true ;;
+    --simulate-cert-renewal-dry-run) SIMULATE_CERT_RENEWAL_DRY_RUN=true ;;
     -h | --help)
       usage
       exit 0
@@ -156,11 +162,16 @@ app_dir="$3"
 pubkey="$4"
 le_email="$5"
 ssh_port="$6"
+simulate_cert_renewal_dry_run="${7:-false}"
 
 log() { printf '[vps] %s\n' "$*"; }
 fail() { printf '[vps] ОШИБКА: %s\n' "$*" >&2; exit 1; }
 
 [[ -n "$domain" && -n "$deploy_user" && -n "$app_dir" ]] || fail "Не переданы обязательные аргументы настройки."
+case "$simulate_cert_renewal_dry_run" in
+  true | false) ;;
+  *) fail "Недопустимое значение simulate_cert_renewal_dry_run: $simulate_cert_renewal_dry_run" ;;
+esac
 case "$app_dir" in
   /|''|*' '*|*'..'*) fail "Недопустимый VPS_APP_DIR: $app_dir" ;;
 esac
@@ -354,11 +365,20 @@ apply_nginx() {
 
 cert_dir="/etc/letsencrypt/live/${domain}"
 
+verify_cert_renewal() {
+  if [[ "$simulate_cert_renewal_dry_run" == "true" ]]; then
+    log "СИМУЛЯЦИЯ: проверка автопродления сертификата пропущена по --simulate-cert-renewal-dry-run (certbot renew --dry-run не выполняется)."
+    return 0
+  fi
+  log "Проверяю автопродление сертификата (certbot renew --dry-run)..."
+  certbot renew --dry-run --non-interactive
+}
+
 if [[ -f "${cert_dir}/fullchain.pem" ]]; then
   log "Сертификат для ${domain} уже существует — применяю HTTPS-конфигурацию."
   write_https_config
   apply_nginx
-  certbot renew --dry-run --non-interactive
+  verify_cert_renewal
 elif [[ -n "$le_email" ]]; then
   log "Пишу HTTP-конфигурацию nginx и выпускаю сертификат Let's Encrypt для ${domain}..."
   write_http_config
@@ -367,8 +387,7 @@ elif [[ -n "$le_email" ]]; then
   [[ -f "${cert_dir}/fullchain.pem" ]] || fail "Certbot завершился без сертификата в ${cert_dir}."
   write_https_config
   apply_nginx
-  log "Проверяю автопродление сертификата (certbot renew --dry-run)..."
-  certbot renew --dry-run --non-interactive
+  verify_cert_renewal
 else
   warn_msg="LETSENCRYPT_EMAIL не задан: HTTPS-сертификат не выпущен, сайт пока работает по HTTP. Заполните LETSENCRYPT_EMAIL в .env и повторите bootstrap."
   log "ВНИМАНИЕ: ${warn_msg}"
@@ -391,7 +410,11 @@ if $DRY_RUN; then
   fi
   log "DRY-RUN: nginx для ${VPS_DOMAIN}, root ${VPS_APP_DIR}/current; SPA-fallback и заголовки кэширования."
   if [[ -n "$LETSENCRYPT_EMAIL" ]]; then
-    log "DRY-RUN: на сервере будет проверен существующий сертификат ${VPS_DOMAIN}; при отсутствии — выпуск Let's Encrypt (email ${LETSENCRYPT_EMAIL}) и certbot renew --dry-run."
+    if $SIMULATE_CERT_RENEWAL_DRY_RUN; then
+      log "DRY-RUN: на сервере будет проверен существующий сертификат ${VPS_DOMAIN}; при отсутствии — выпуск Let's Encrypt (email ${LETSENCRYPT_EMAIL}); проверка автопродления будет симулирована (--simulate-cert-renewal-dry-run, certbot renew --dry-run не выполняется)."
+    else
+      log "DRY-RUN: на сервере будет проверен существующий сертификат ${VPS_DOMAIN}; при отсутствии — выпуск Let's Encrypt (email ${LETSENCRYPT_EMAIL}) и certbot renew --dry-run."
+    fi
   else
     log "DRY-RUN: LETSENCRYPT_EMAIL пуст — новый сертификат выпускаться не будет (только HTTP, если сертификата ещё нет)."
   fi
@@ -400,7 +423,7 @@ if $DRY_RUN; then
 fi
 
 log "Подключаюсь к ${ROOT_TARGET}:${VPS_PORT} и настраиваю VPS..."
-remote_command="bash -s -- $(quote_args "$VPS_DOMAIN" "$VPS_USER" "$VPS_APP_DIR" "$DEPLOY_PUBKEY" "$LETSENCRYPT_EMAIL" "$VPS_PORT")"
+remote_command="bash -s -- $(quote_args "$VPS_DOMAIN" "$VPS_USER" "$VPS_APP_DIR" "$DEPLOY_PUBKEY" "$LETSENCRYPT_EMAIL" "$VPS_PORT" "$SIMULATE_CERT_RENEWAL_DRY_RUN")"
 root_auth_desc="$(ssh_auth_description "$ROOT_AUTH_MODE" "$ROOT_KEY_PATH" "VPS_BOOTSTRAP_USER_PASSWORD")"
 if ! printf '%s\n' "$REMOTE_SCRIPT" | "${SSH_ROOT_BASE[@]}" "$ROOT_TARGET" "$remote_command"; then
   die "Не удалось подключиться к ${ROOT_TARGET}:${VPS_PORT} или выполнить настройку (SSH ${VPS_BOOTSTRAP_USER}: ${root_auth_desc}). Проверьте доступ, пароль/ключ и что вход по паролю разрешён на сервере."

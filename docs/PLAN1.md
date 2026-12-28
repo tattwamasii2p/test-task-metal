@@ -483,7 +483,7 @@ KEEP_RELEASES=5
 ### `tools/bootstrap-vps.sh` (запускается один раз)
 
 1. Проверяет значения `.env`, доступность `VPS_DOMAIN` и совпадение A-записи с `VPS_HOST` (если DNS ещё не обновился — останавливается с понятной ошибкой; предусмотрен флаг `--skip-dns-check`).
-2. Подключается как `VPS_BOOTSTRAP_USER` (root): по ключу `VPS_BOOTSTRAP_SSH_KEY`, иначе по паролю `VPS_BOOTSTRAP_USER_PASSWORD`, иначе по ключу `VPS_SSH_KEY`; поддерживает `--dry-run`.
+2. Подключается как `VPS_BOOTSTRAP_USER` (root): по ключу `VPS_BOOTSTRAP_SSH_KEY`, иначе по паролю `VPS_BOOTSTRAP_USER_PASSWORD`, иначе по ключу `VPS_SSH_KEY`; поддерживает `--dry-run`, `--skip-dns-check` и `--simulate-cert-renewal-dry-run`.
 3. Идемпотентно устанавливает пакеты: `nginx`, `rsync`, `certbot`, `python3-certbot-nginx`, `ufw`, `curl`.
 4. Создаёт пользователя `deploy` (если нет), каталоги `/var/www/buyer-cabinet/releases`. Если задан `VPS_SSH_KEY`, добавляет `${VPS_SSH_KEY}.pub` в `authorized_keys` (права 700/600, владелец `deploy`). Если `VPS_SSH_KEY` пуст, после основного скрипта задаёт `deploy` пароль из `VPS_USER_PASSWORD` через `chpasswd` (пароль передаётся по stdin) и предупреждает, если в sshd выключен `PasswordAuthentication`.
 5. Настраивает `ufw`: SSH, 80, 443.
@@ -495,7 +495,7 @@ KEEP_RELEASES=5
    - `/materials/` — отдельный кэш и корректный `application/pdf`;
    - gzip для текстовых ресурсов;
    - безопасности: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` с отключёнными камерами/геолокацией/микрофоном.
-7. Если сертификат для `VPS_DOMAIN` уже есть — применяет HTTPS-конфигурацию и проверяет `certbot renew --dry-run`. Если сертификата нет и задан `LETSENCRYPT_EMAIL` — выпускает сертификат `certbot --nginx --redirect --no-eff-email -m "$LETSENCRYPT_EMAIL" -d "$VPS_DOMAIN"` и проверяет `certbot renew --dry-run`. Без email и сертификата сайт временно работает по HTTP с предупреждением.
+7. Если сертификат для `VPS_DOMAIN` уже есть — применяет HTTPS-конфигурацию и проверяет `certbot renew --dry-run`. Если сертификата нет и задан `LETSENCRYPT_EMAIL` — выпускает сертификат `certbot --nginx --redirect --no-eff-email -m "$LETSENCRYPT_EMAIL" -d "$VPS_DOMAIN"` и проверяет `certbot renew --dry-run`. Флаг `--simulate-cert-renewal-dry-run` (по умолчанию `false`) вместо реального `certbot renew --dry-run` только логирует симуляцию успешной проверки автопродления. Без email и сертификата сайт временно работает по HTTP с предупреждением.
 8. Не отключает root-доступ автоматически; вопрос ужесточения SSH выносится в отдельный шаг после проверки входа под `deploy`.
 
 Cloudflare: если домен проксируется, на время выпуска сертификата запись переводят в DNS-only, затем включают прокси и режим SSL/TLS **Full (strict)**. Вариант с DNS-01 и Cloudflare API-токеном в плане не обязателен.
