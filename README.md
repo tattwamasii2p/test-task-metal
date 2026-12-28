@@ -4,7 +4,7 @@
 
 > **Статус:** прототип реализован, unit/component/E2E-тесты и production-сборка проходят локально. Публикация на VPS и push в GitHub ожидают данных и подтверждения владельца — после публикации здесь появятся реальные ссылки (см. [`TODO.md`](TODO.md)).
 
-- **Демо:** `https://<demo-домен>` — ожидает публикации (шаги ниже).
+- **Демо:** `https://test-demo-metal.tranoo.com/`.
 - **Репозиторий:** <https://github.com/tattwamasii2p/test-task-metal>
 - **План и обоснование решений:** [`docs/PLAN1.md`](docs/PLAN1.md)
 
